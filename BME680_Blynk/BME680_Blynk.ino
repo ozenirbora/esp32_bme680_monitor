@@ -1,0 +1,247 @@
+/*
+ * ESP32 BME680 Remote Monitor (BSEC + Blynk)
+ * 
+ * Hardware:
+ * - ESP32 Board (e.g., Wemos D1 R32)
+ * - BME680 Sensor via I2C
+ * 
+ * Libraries Required (Install via Arduino Library Manager):
+ * 1. "BSEC Software Library" by Bosch Sensortec
+ * 2. "Blynk" by Volodymyr Shymanskyy
+ */
+
+// Pinout (I2C):
+// - SDA (Data): GPIO 21
+// - SCL (Clock): GPIO 22
+// Adjust these if you are using different pins!
+#define BME_SDA 21
+#define BME_SCL 22
+
+#include "secrets.h"
+
+// Blynk Configuration
+#define BLYNK_PRINT Serial
+
+// Include Libraries
+#include <WiFi.h>
+#include <WiFiClient.h>
+#include <BlynkSimpleEsp32.h>
+#include <Wire.h>
+#include "bsec.h"
+
+// Helper definitions
+#define LED_PIN 2 // Built-in LED on many ESP32 boards
+
+// Create BSEC Sensor Object
+Bsec iaqSensor;
+
+// Data Output String
+String output;
+
+// =========================================================================
+//  Helper: Check BSEC Status
+// =========================================================================
+void checkIaqSensorStatus(void)
+{
+  if (iaqSensor.bsecStatus != BSEC_OK) {
+    if (iaqSensor.bsecStatus < BSEC_OK) {
+      output = "BSEC error code : " + String(iaqSensor.bsecStatus);
+      Serial.println(output);
+      // Optional: Blink LED to indicate error
+      for (;;) {
+        digitalWrite(LED_PIN, !digitalRead(LED_PIN));
+        delay(100);
+      }
+    } else {
+      output = "BSEC warning code : " + String(iaqSensor.bsecStatus);
+      Serial.println(output);
+    }
+  }
+
+  if (iaqSensor.bme68xStatus != BME68X_OK) {
+    if (iaqSensor.bme68xStatus < BME68X_OK) {
+      output = "BME680 error code : " + String(iaqSensor.bme68xStatus);
+      Serial.println(output);
+      for (;;) {
+        digitalWrite(LED_PIN, !digitalRead(LED_PIN));
+        delay(100);
+      }
+    } else {
+      output = "BME680 warning code : " + String(iaqSensor.bme68xStatus);
+      Serial.println(output);
+    }
+  }
+}
+
+// =========================================================================
+//  Setup
+// =========================================================================
+void setup()
+{
+  // SAFE STARTUP: Delay 3 seconds to allow Serial Monitor to open without crashing
+  // This gives you time to open the window before data floods
+  delay(3000);
+
+  Serial.begin(9600);
+  
+  // IMMEDIATE DEBUG: Print something to prove life
+  // MAKE SURE YOUR SERIAL MONITOR IS SET TO 9600 BAUD!
+  Serial.println("\n\n!!! BOOTING ESP32 (9600 baud) !!!");
+
+  pinMode(LED_PIN, OUTPUT);
+  digitalWrite(LED_PIN, HIGH); delay(100); digitalWrite(LED_PIN, LOW); // Flash once
+  
+  Serial.println("Initializing I2C...");
+  // Initialize I2C with explicit pins
+  Wire.begin(BME_SDA, BME_SCL); 
+  Serial.println("I2C Initialized.");
+  
+  // 1A. Network Scan (Debug Feature)
+  // -----------------------------------------------------------------------
+  Serial.println("Scanning for networks (ESP32 only supports 2.4GHz)...");
+  WiFi.mode(WIFI_STA);
+  int n = WiFi.scanNetworks();
+  if (n == 0) {
+      Serial.println("no networks found");
+  } else {
+      Serial.print(n);
+      Serial.println(" networks found:");
+      for (int i = 0; i < n; ++i) {
+          Serial.print(i + 1);
+          Serial.print(": ");
+          Serial.print(WiFi.SSID(i));
+          Serial.print(" (Signal: ");
+          Serial.print(WiFi.RSSI(i));
+          Serial.println(")");
+          delay(10);
+      }
+  }
+  
+  // 1. Initialize Wi-Fi Manually (Debug Mode)
+  // -----------------------------------------------------------------------
+  Serial.print("Connecting to Wi-Fi: ");
+  Serial.println(WIFI_SSID);
+  
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  
+  int retry_count = 0;
+  while (WiFi.status() != WL_CONNECTED && retry_count < 30) { // Wait up to 15 seconds
+      delay(500);
+      Serial.print(".");
+      retry_count++;
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+      Serial.println("\n--- WiFi Connected! ---");
+      Serial.print("IP Address: ");
+      Serial.println(WiFi.localIP());
+      
+      // Now configure Blynk
+      Blynk.config(BLYNK_AUTH_TOKEN);
+      Serial.print("Connecting to Blynk Server...");
+      bool result = Blynk.connect(); // This might take a few seconds
+      
+      if (result) {
+          Serial.println(" Success!");
+      } else {
+          Serial.println(" FAILED. Check Auth Token or Internet.");
+      }
+      
+  } else {
+      Serial.print("\n\n!! WiFi Connection FAILED !! Code: ");
+      Serial.println(WiFi.status());
+      Serial.println("Suggestions:");
+      Serial.println("1. Double check password in secrets.h (Case Sensitive!)");
+      Serial.println("2. Reboot your router.");
+      
+      // Stop here
+      while(1) {
+          digitalWrite(LED_PIN, !digitalRead(LED_PIN));
+          delay(100);
+      }
+  }
+
+  // 2. Initialize BSEC Sensor
+  // -----------------------------------------------------------------------
+  // Error -2 Means "Communication Failed".
+  // This usually means we picked the wrong address (0x76 vs 0x77).
+  // Switching to PRIMARY (0x77) now.
+  iaqSensor.begin(BME68X_I2C_ADDR_HIGH, Wire);
+  
+  output = "\nBSEC library version " + String(iaqSensor.version.major) + "." + String(iaqSensor.version.minor) + "." + String(iaqSensor.version.major_bugfix) + "." + String(iaqSensor.version.minor_bugfix);
+  Serial.println(output);
+
+  checkIaqSensorStatus();
+
+  // 3. Configure BSEC Subscription
+  // -----------------------------------------------------------------------
+  bsec_virtual_sensor_t sensorList[10] = {
+    BSEC_OUTPUT_RAW_TEMPERATURE,
+    BSEC_OUTPUT_RAW_PRESSURE,
+    BSEC_OUTPUT_RAW_HUMIDITY,
+    BSEC_OUTPUT_RAW_GAS,
+    BSEC_OUTPUT_IAQ,
+    BSEC_OUTPUT_STATIC_IAQ,
+    BSEC_OUTPUT_CO2_EQUIVALENT,
+    BSEC_OUTPUT_BREATH_VOC_EQUIVALENT,
+    BSEC_OUTPUT_SENSOR_HEAT_COMPENSATED_TEMPERATURE,
+    BSEC_OUTPUT_SENSOR_HEAT_COMPENSATED_HUMIDITY,
+  };
+
+  iaqSensor.updateSubscription(sensorList, 10, BSEC_SAMPLE_RATE_LP);
+  checkIaqSensorStatus();
+
+  Serial.println("System Initialized. Waiting for data...");
+}
+
+// =========================================================================
+//  Loop
+// =========================================================================
+void loop()
+{
+  // Keep Blynk connection alive
+  Blynk.run();
+
+  // Run BSEC algorithm
+  // Returns true if new data is newly available
+  if (iaqSensor.run()) { 
+    
+    // --- Console Output for Debug ---
+    String output = "New Data @ " + String(millis());
+    output += ", IAQ: " + String(iaqSensor.iaq);
+    output += ", Acc: " + String(iaqSensor.iaqAccuracy);
+    output += ", Temp: " + String(iaqSensor.temperature);
+    output += ", Hum: " + String(iaqSensor.humidity);
+    Serial.println(output);
+
+    // --- Push to Blynk ---
+    // Mapping to Virtual Pins:
+    // V0: Temperature (C)
+    // V1: Humidity (%)
+    // V2: Pressure (hPa)
+    // V3: IAQ Score (0-500)
+    // V4: IAQ Accuracy (0-3, 3 is best)
+    // V5: CO2 Equivalent (ppm)
+    // V6: Breath VOC (ppm)
+    
+    Blynk.virtualWrite(V0, iaqSensor.temperature);
+    Blynk.virtualWrite(V1, iaqSensor.humidity);
+    Blynk.virtualWrite(V2, iaqSensor.pressure / 100.0f); // Convert Pa to hPa
+    Blynk.virtualWrite(V3, iaqSensor.iaq);
+    Blynk.virtualWrite(V4, iaqSensor.iaqAccuracy);
+    Blynk.virtualWrite(V5, iaqSensor.co2Equivalent);
+    Blynk.virtualWrite(V6, iaqSensor.breathVocEquivalent);
+
+    // Optional: Send Status String to V10 (Terminal/Label)
+    String statusStr = "OK | Acc: " + String(iaqSensor.iaqAccuracy) + "/3";
+    Blynk.virtualWrite(V10, statusStr);
+    
+    // Flip LED to show heartbeat
+    digitalWrite(LED_PIN, !digitalRead(LED_PIN));
+
+  } else {
+    checkIaqSensorStatus();
+    // Prevent serial spamming if there are warnings!
+    delay(1000); 
+  }
+}

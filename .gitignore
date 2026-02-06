@@ -1,0 +1,14 @@
+# Credentials
+secrets.h
+**/secrets.h
+
+# Arduino/PlatformIO build files
+.pio/
+.vscode/
+build/
+*.bin
+*.elf
+
+# System
+Thumbs.db
+.DS_Store
