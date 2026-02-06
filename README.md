@@ -1,4 +1,4 @@
-# ESP32 BME680 Remote Monitor (BSEC + Blynk) v1.1
+# ESP32 BME680 Remote Monitor (BSEC + Blynk) v1.1.0
 
 This project monitors environmental data (Temperature, Humidity, Pressure, Gas Resistance, IAQ) using a BME680 sensor and the Bosch BSEC library. Data is transmitted to the Blynk IoT platform for remote monitoring via a mobile app.
 
