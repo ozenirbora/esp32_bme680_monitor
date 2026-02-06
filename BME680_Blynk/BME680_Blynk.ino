@@ -28,6 +28,7 @@
 #include <BlynkSimpleEsp32.h>
 #include <Wire.h>
 #include "bsec.h"
+#include <String.h> // Include for String object
 
 // Helper definitions
 #define LED_PIN 2 // Built-in LED on many ESP32 boards
@@ -37,6 +38,11 @@ Bsec iaqSensor;
 
 // Data Output String
 String output;
+
+// =========================================================================
+//  Interactive Wi-Fi Connection Function (will be defined later)
+// =========================================================================
+void connectWiFiInteractive();
 
 // =========================================================================
 //  Helper: Check BSEC Status
@@ -96,71 +102,21 @@ void setup()
   Wire.begin(BME_SDA, BME_SCL); 
   Serial.println("I2C Initialized.");
   
-  // 1A. Network Scan (Debug Feature)
+  // 1. Interactive Wi-Fi Connection
   // -----------------------------------------------------------------------
-  Serial.println("Scanning for networks (ESP32 only supports 2.4GHz)...");
-  WiFi.mode(WIFI_STA);
-  int n = WiFi.scanNetworks();
-  if (n == 0) {
-      Serial.println("no networks found");
+  connectWiFiInteractive();
+  
+  // Now configure Blynk
+  Blynk.config(BLYNK_AUTH_TOKEN);
+  Serial.print("Connecting to Blynk Server...");
+  bool result = Blynk.connect(); // This might take a few seconds
+  
+  if (result) {
+      Serial.println(" Success!");
   } else {
-      Serial.print(n);
-      Serial.println(" networks found:");
-      for (int i = 0; i < n; ++i) {
-          Serial.print(i + 1);
-          Serial.print(": ");
-          Serial.print(WiFi.SSID(i));
-          Serial.print(" (Signal: ");
-          Serial.print(WiFi.RSSI(i));
-          Serial.println(")");
-          delay(10);
-      }
+      Serial.println(" FAILED. Check Auth Token or Internet.");
   }
   
-  // 1. Initialize Wi-Fi Manually (Debug Mode)
-  // -----------------------------------------------------------------------
-  Serial.print("Connecting to Wi-Fi: ");
-  Serial.println(WIFI_SSID);
-  
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-  
-  int retry_count = 0;
-  while (WiFi.status() != WL_CONNECTED && retry_count < 30) { // Wait up to 15 seconds
-      delay(500);
-      Serial.print(".");
-      retry_count++;
-  }
-
-  if (WiFi.status() == WL_CONNECTED) {
-      Serial.println("\n--- WiFi Connected! ---");
-      Serial.print("IP Address: ");
-      Serial.println(WiFi.localIP());
-      
-      // Now configure Blynk
-      Blynk.config(BLYNK_AUTH_TOKEN);
-      Serial.print("Connecting to Blynk Server...");
-      bool result = Blynk.connect(); // This might take a few seconds
-      
-      if (result) {
-          Serial.println(" Success!");
-      } else {
-          Serial.println(" FAILED. Check Auth Token or Internet.");
-      }
-      
-  } else {
-      Serial.print("\n\n!! WiFi Connection FAILED !! Code: ");
-      Serial.println(WiFi.status());
-      Serial.println("Suggestions:");
-      Serial.println("1. Double check password in secrets.h (Case Sensitive!)");
-      Serial.println("2. Reboot your router.");
-      
-      // Stop here
-      while(1) {
-          digitalWrite(LED_PIN, !digitalRead(LED_PIN));
-          delay(100);
-      }
-  }
-
   // 2. Initialize BSEC Sensor
   // -----------------------------------------------------------------------
   // Error -2 Means "Communication Failed".
@@ -243,5 +199,125 @@ void loop()
     checkIaqSensorStatus();
     // Prevent serial spamming if there are warnings!
     delay(1000); 
+  }
+}
+
+// =========================================================================
+//  Interactive Wi-Fi Connection Function
+// =========================================================================
+void connectWiFiInteractive() {
+  String input_ssid = "";
+  String input_pass = "";
+  int networkNum;
+  bool rescan_requested = true; // Flag to force initial scan
+
+  // Set WiFi to station mode
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect(); // Disconnect from any previous connection
+  delay(100);
+
+  while (WiFi.status() != WL_CONNECTED) {
+    if (rescan_requested) {
+      Serial.println("\nScanning for networks...");
+      int n = WiFi.scanNetworks();
+      
+      if (n == 0) {
+        Serial.println("No networks found. Retrying in 5 seconds...");
+        delay(5000);
+        rescan_requested = true; // Still need to rescan later
+        continue;
+      } else {
+        Serial.print(n);
+        Serial.println(" networks found:");
+        for (int i = 0; i < n; ++i) {
+          Serial.print("  [");
+          Serial.print(i + 1);
+          Serial.print("] ");
+          Serial.print(WiFi.SSID(i));
+          Serial.print(" (RSSI: ");
+          Serial.print(WiFi.RSSI(i));
+          Serial.print(")");
+          if (WiFi.encryptionType(i) == WIFI_AUTH_OPEN) Serial.println(" (Open)");
+          else Serial.println(" (Secured)");
+          delay(10);
+        }
+        rescan_requested = false; // Networks listed, no need to rescan immediately
+      }
+    }
+
+    Serial.println("\nEnter the number of the network to connect to (e.g., 1). Enter 00 to rescan:");
+    while (Serial.available() == 0) {
+      delay(100);
+    }
+    String read_line = Serial.readStringUntil('\n');
+    read_line.trim();
+    networkNum = read_line.toInt();
+    
+    // Clear input buffer, just in case
+    while (Serial.available() > 0) { 
+      Serial.read();
+    }
+
+    if (networkNum == 0) { // User requested rescan
+      Serial.println("Rescan requested...");
+      rescan_requested = true;
+      continue; // Go back to the beginning of the while loop to rescan
+    }
+    
+    int n_networks_available = WiFi.scanNetworks(); // Re-scan to get current count if needed for validation
+
+    if (networkNum > 0 && networkNum <= n_networks_available) { // Check against current scan result
+      input_ssid = WiFi.SSID(networkNum - 1);
+      Serial.print("Selected: ");
+      Serial.println(input_ssid);
+
+      if (WiFi.encryptionType(networkNum - 1) != WIFI_AUTH_OPEN) {
+        Serial.print("Enter password for ");
+        Serial.print(input_ssid);
+        Serial.println(":");
+        while (Serial.available() == 0) {
+          delay(100);
+        }
+        input_pass = Serial.readStringUntil('\n');
+        input_pass.trim(); // Remove any whitespace
+      } else {
+        input_pass = ""; // Open network, no password needed
+        Serial.println("Connecting to open network...");
+      }
+
+      Serial.print("Attempting to connect to ");
+      Serial.print(input_ssid);
+      Serial.println("...");
+
+      WiFi.begin(input_ssid.c_str(), input_pass.c_str());
+      
+      int connect_timeout = 0;
+      // Adjusted timeout to be a bit more patient
+      while (WiFi.status() != WL_CONNECTED && connect_timeout < 120) { // Wait up to 60 seconds (120 * 500ms)
+        delay(500);
+        Serial.print(".");
+        digitalWrite(LED_PIN, !digitalRead(LED_PIN)); // Blink LED during connection attempt
+        connect_timeout++;
+      }
+
+      if (WiFi.status() == WL_CONNECTED) {
+        Serial.println("\n--- WiFi Connected! ---");
+        Serial.print("IP Address: ");
+        Serial.println(WiFi.localIP());
+        digitalWrite(LED_PIN, LOW); // LED off when connected
+        break; // Exit loop, WiFi connected
+      } else {
+        Serial.println("\n!! WiFi Connection FAILED !!");
+        Serial.println("Suggestions:");
+        Serial.println("1. Double check password (Case Sensitive!)");
+        Serial.println("2. Ensure network is within range.");
+        digitalWrite(LED_PIN, HIGH); // LED on to indicate error
+        delay(2000); // Wait a bit before rescanning
+        rescan_requested = true; // Connection failed, force rescan and relist
+      }
+    } else {
+      Serial.println("Invalid selection. Please enter a valid network number or 00 to rescan.");
+      rescan_requested = false; // Don't rescan, just re-prompt with the current list
+    }
   }
 }
